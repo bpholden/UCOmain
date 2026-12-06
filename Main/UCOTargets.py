@@ -13,7 +13,7 @@ import ParseUCOSched
 import UCOTargetTables
 
 
-class getUCOTargets(threading.Thread):
+class UCOTargets(threading.Thread):
 
     def __init__(self, uco_targets, task='master', wait_time=0):
         threading.Thread.__init__(self)

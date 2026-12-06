@@ -31,6 +31,7 @@ import ParseUCOSched
 import UCOScheduler
 from apflog import apflog, logpush
 import Calibrate
+import UCOTargets
 import UCOTargetTables
 import Observe
 import SunPos
@@ -484,7 +485,7 @@ def main():
 
     # Start the main watcher thread
     uco_targets = UCOTargetTables.UCOTargetTables(opt)
-    _ = getUCOTargets.getUCOTargets(uco_targets, task=parent, wait_time=target_time)
+    _ = UCOTargets.UCOTargets(uco_targets, task=parent, wait_time=target_time)
 
     # the scheduler is built here, not in Observe, so its run-state
     # survives the Observe thread being restarted below
