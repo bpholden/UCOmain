@@ -107,7 +107,7 @@ def main():
     opt = Opt()
     uco_targets = UCOTargetTables.UCOTargetTables(opt)
     print(uco_targets)
-    gt = getUCOTargets(uco_targets, task=task)
+    gt = UCOTargets(uco_targets, task=task)
     while gt.signal:
         try:
             APFTask.wait(task, True, timeout=100)
