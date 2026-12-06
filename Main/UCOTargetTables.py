@@ -137,7 +137,7 @@ class UCOTargetTables(object):
 
         if self.rank_table is None:
             # goto backup
-            if self.copy_backup(self.rank_table_name):
+            if self.copy_backup(self.rank_table_filename):
                 try:
                     self.rank_table = ParseUCOSched.make_rank_table(self.rank_table_name,
                                                     outdir=os.getcwd(),
