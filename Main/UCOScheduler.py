@@ -65,9 +65,7 @@ def compute_priorities(star_table, cur_dt, observed=None, hour_table=None, rank_
     new_pri = np.zeros_like(star_table['pri'])
 
     # new priorities will be
-    new_pri[star_table['pri'] == 1] += 0
-    new_pri[star_table['pri'] == 2] -= 20
-    new_pri[star_table['pri'] == 3] -= 40
+    new_pri += (1 - star_table['pri']) * 20
 
     cadence_check = ephem.julian_date(cur_dt) - star_table['lastobs']
     good_cadence = cadence_check > star_table['cad']
