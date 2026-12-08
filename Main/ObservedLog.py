@@ -81,7 +81,7 @@ class ObservedLog():
                 self.owners.append(None)
 
             if 'coverid' in list(keyvals.keys()):
-                self.sheetns.append(keyvals['coversheetid'])
+                self.sheetns.append(keyvals['coverid'])
             else:
                 if 'owner' in list(keyvals.keys()):
                     self.sheetns.append(keyvals['owner'])
