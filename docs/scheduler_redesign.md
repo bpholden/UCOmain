@@ -92,6 +92,24 @@ arXiv:2506.08195). MIT licence, version 2.1.0, actively developed.
 **A Gurobi licence is required for both stages.** There is no open-source solver
 fallback.
 
+**What is asked of Gurobi** (checked 2026-12-14 in `astroq/splan.py` and TTP
+`ttp/model.py` at commit 531412e). Both are plain mixed-integer *linear* programs:
+- Variables: binary and continuous only.
+- Objective and constraints: linear only. Every term is a constant times a variable.
+- Gurobi features not used: quadratic terms, general constraints (max, min, abs,
+  and/or, indicator), SOS, callbacks, lazy constraints, piecewise-linear terms.
+- Features used: `TimeLimit`, `MIPGap` and `SolCount` (all common to MILP solvers),
+  and `computeIIS`. That last one only diagnoses an infeasible semester model.
+- Size:
+  - Semester model: one binary per (request, night, slot) where the target is
+    observable.
+  - TTP: N×N×M binary routing variables, plus the same number of continuous time
+    variables (N targets, M time windows).
+
+So any MILP solver can solve these models. The open-source options are HiGHS (MIT),
+SCIP (Apache 2.0) and CBC (EPL). What's uncertain is *speed*, not capability; see
+ASTROQ-1.
+
 **Inputs** (CSV files plus a `.ini` config):
 - `request.csv`: one row per target *and* request, mixed together. Columns:
   - target: starname, ra/dec (degrees), gaia_id, teff, jmag, gmag, pmra, pmdec, epoch;
@@ -338,8 +356,15 @@ notes; the first two have been checked against the code):
 
 - **ASTROQ-1.** Gurobi: does UCO/Lick have, or can it get, a licence usable on the
   APF host or a planning machine? Academic named-user licences are tied to a person,
-  which doesn't suit an unattended nightly job. If not, AstroQ needs another solver
-  backend (e.g. OR-tools/HiGHS), which is a substantial port of both AstroQ and TTP.
+  which doesn't suit an unattended nightly job. *Update 2026-12-14:* both models are
+  pure MILP (see 2.2). Porting means mechanically rewriting the `gurobipy`
+  model-building code in `splan.py` and TTP `model.py` (roughly a dozen constraint
+  groups each) in a solver-neutral layer such as PuLP or Pyomo, then running HiGHS.
+  That keeps Gurobi as a drop-in option if a licence appears. The open question is
+  whether HiGHS solves APF-sized problems within the time limits: this needs a
+  benchmark. Alternative for the night ordering alone: the problem is routing with
+  time windows and optional stops, which the OR-Tools routing solver (Apache 2.0)
+  handles directly, without a MILP.
 - **ASTROQ-2.** Which layer do you want from AstroQ: the *semester* planner (which
   targets tonight, balancing programs over the semester), the *night* planner (TTP
   ordering of tonight's targets), or both? Your goal says "up to a night", which
