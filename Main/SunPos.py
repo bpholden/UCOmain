@@ -77,7 +77,7 @@ def sun_el_check(star_table, apf_obs, horizon='-18'):
     sun_el = np.degrees(sun.alt)
 
     faint = star_table['Vmag'] > SchedulerConsts.SLOWDOWN_VMAG_LIM
-    faint &= star_table['too'] is False
+    faint &= (star_table['too'] == False)
 
     if sun_el > float(horizon):
         bright_enough[faint] = False
