@@ -492,6 +492,68 @@ Principles proposed so far:
   solver failure, or an unreachable store must not stop observing. This is the
   current behaviour and the main operational risk of adding layers.
 
+## 4a. Experiment 1: MILP night planner with HiGHS (branch `scheduler_redesign_lp_exp`)
+
+`utils/NightPlan.py`, run on the 2026-12-14 tables in `~/test_scheduler`.
+
+**Data:** 839 targets, 15 programs. No targets request multiple visits in a night.
+
+**The model:**
+- Slots: the night (sun at −9° to −9°) divided into slots.
+- Variables: one binary per (target, feasible start slot). Feasibility comes from
+  the live scheduler's own `Visible`, `Observability` and `SunPos` cuts.
+- Score: the live `compute_priorities` score.
+- Constraints: each target at most once; one exposure at a time; a soft hour budget
+  per program, with a penalty per hour over.
+- Solver: `scipy.optimize.milp`, which is HiGHS bundled with SciPy 1.17.1.
+
+**Results (night of 12.83 h):**
+
+| Slot | Score weighting | Variables | Build | Solve | Obs | Hours planned | Median obs | Over budget |
+|---|---|---|---|---|---|---|---|---|
+| 10 min | per observation | 14,716 | 1.1 s | 0.5 s | 76 | 6.5 | 6 min | A005 +0.6 h, A009 +1.5 h |
+| 10 min | per hour | 14,716 | 1.1 s | 3.1 s | 26 | 12.0 | 29 min | none |
+| 5 min | per observation | 29,336 | 2.1 s | 3.8 s | 96 | 8.6 | 6 min | A005 +0.7 h, A009 +3.3 h |
+| 5 min | per hour | 29,336 | 2.2 s | 8.2 s | 25 | 12.3 | 29 min | none |
+| 2 min | per observation | 73,359 | 5.4 s | 32 s | 114 | 10.3 | 6 min | A005 +0.7 h, A009 +5.5 h |
+| 2 min | per hour | 73,359 | 5.5 s | 63 s | 32 | 12.5 | 25 min | none |
+
+All runs reached proven optimality.
+
+**Findings:**
+1. **HiGHS is fast enough.** Even 2-minute slots solve in about a minute. Gurobi is
+   not needed for this model size.
+2. **The objective is the real design question.**
+   - Scoring *per observation* fills the night with the shortest targets. It also
+     overruns budgets, because a 6-minute target earns about 200 points but costs
+     only about 20 in penalty.
+   - Scoring *per hour* fills the night with long targets: 25–32 observations
+     instead of 76–114.
+   - Neither matches the live scheduler, whose implicit objective is "best target
+     now" regardless of length. See PLAN-4.
+3. **Slot size costs time.** Whole-slot rounding wastes up to half the night with
+   10-minute slots when exposures are short.
+4. **Planned durations are upper bounds.** They use `texp` (the maximum exposure);
+   the exposure meter usually ends exposures earlier. Plans are therefore
+   conservative, and the live layer will run ahead of the plan.
+5. **The same star in two programs is planned twice.** HD78366 and HD102870 are in
+   both A005 and A017 (MODEL-2).
+
+**Questions raised:**
+- **PLAN-4.** What should a night plan maximise? Options:
+  - (a) number of targets observed (cadence completion);
+  - (b) priority-weighted observing time;
+  - (c) AstroQ's measure: shortfall against requested numbers of observations,
+    weighted by time;
+  - (d) a blend, e.g. score per observation with a duration penalty tuned so short
+    and long targets compete as they do live.
+
+  This is a science-policy choice, not a solver one.
+- **PLAN-5.** Should program budgets be hard caps in the plan? Or soft, with a
+  penalty in the same units as the objective so it actually binds?
+- **PLAN-6.** Should the planned duration be `texp`, or an expected duration (e.g.
+  from the exposure-meter target, Vmag and typical slowdown)?
+
 ## 5. Decisions log
 
 | Date | ID | Decision |
