@@ -62,6 +62,9 @@ class Observe(threading.Thread):
         self.last_obs_success = True
         self.last_obs_finished = True
         self.star_failures = 0
+        # True once a line has been sent to scriptobs and its result
+        # has not yet been checked
+        self.line_sent = False
 
         self.power_cycles = 0
         self.tot_power_cycles = 15
@@ -214,17 +217,22 @@ class Observe(threading.Thread):
                 self.scheduler.start_time = start_time
                 apflog("New start time %s detected" % (str(self.scheduler.start_time)), echo=True)
 
-    def check_star(self, haveobserved):
-        """ Observe.obsBstar(haveobserved)
-            if observing has begun, and the last observation was a success,
-            set Observe.obsBstar to false, writes master_obsbstar to
-            the current value of obsBstar
+    def check_star(self, new_result):
+        """ Observe.check_star(new_result)
+            Refreshes obs_B_star and do_too from MASTER_OBSBSTAR and MASTER_OBSTOO.
+            new_result is True only when a line has been sent to scriptobs
+            since the last check, so each observation result is counted once.
+            If so and the observation was a success, set Observe.obs_B_star to
+            false and write MASTER_OBSBSTAR; if it failed, count the failure.
             The variable OBSBSTAR still overrides
         """
         self.obs_B_star = ktl.read('apftask', 'MASTER_OBSBSTAR', binary=True)
         self.scheduler.do_too = ktl.read('apftask', 'MASTER_OBSTOO', binary=True)
 
-        if haveobserved and self.last_obs_success:
+        if not new_result:
+            return
+
+        if self.last_obs_success:
             self.obs_B_star = False
             try:
                 ktl.write('apftask', 'MASTER_OBSBSTAR', self.obs_B_star, binary=True)
@@ -281,6 +289,8 @@ class Observe(threading.Thread):
             apflog(ostr, level='error', echo=True)
             self.tel.close(force=True)
             return False
+
+        return True
 
     def should_start_list(self):
         """ Observe.should_start_list()
@@ -491,6 +501,7 @@ class Observe(threading.Thread):
                                          (curstr, seeing, slowdown))
                     self.scriptobs.stdin.write(curstr + '\n')
                     self.scriptobs.stdin.flush()
+                    self.line_sent = True
                     return
 
             if self.apf.init_guide_cam() is False:
@@ -535,6 +546,7 @@ class Observe(threading.Thread):
             try:
                 self.scriptobs.stdin.write(cur_line + '\n')
                 self.scriptobs.stdin.flush()
+                self.line_sent = True
             except IOError as e:
                 apflog("Cannot observe target %s: IOError: %s"\
                         % (self.target.name, e), echo=True, level='error')
@@ -609,6 +621,8 @@ class Observe(threading.Thread):
         def closing(force=False):
             if running:
                 self.apf.kill_robot(now=True)
+            # an observation aborted by closing is not counted as a failure
+            self.line_sent = False
 
             self.append_selected("closing")
 
@@ -616,23 +630,25 @@ class Observe(threading.Thread):
 
             rv = self.apf.disable_inst()
             rv = self.tel.close(force=force)
-            if rv:
-                return
-            rv = self.tel.servo_failure()
-            if rv:
-                ostr = "Servo failure detected, power cycling telescope"
-                apflog(ostr, level="timed_alert", echo=True)
-                rv = self.tel.power_down_telescope()
-                if rv:
-                    apflog("Power cycled telescope", echo=True)
-                else:
-                    apflog("Failure power cycling telescope", echo=True, level="alert")
 
-            self.tel.check_FCUs()
-            self.scheduler.zero_last_objs_attempted()
-            self.star_failures = 0
-            self.can_open = True
-            self.apftask['MASTER_CANOPEN'].write(self.can_open, binary=True)
+            if not rv:
+                rv = self.tel.servo_failure()
+                if rv:
+                    ostr = "Servo failure detected, power cycling telescope"
+                    apflog(ostr, level="timed_alert", echo=True)
+                    rv = self.tel.power_down_telescope()
+                    if not rv:
+                        apflog("Failure power cycling telescope", echo=True, level="alert")
+                        return
+                    apflog("Power cycled telescope", echo=True)
+                rv = self.tel.close(force=force)
+
+            if rv:
+                self.tel.check_FCUs()
+                self.scheduler.zero_last_objs_attempted()
+                self.star_failures = 0
+                self.can_open = True
+                self.apftask['MASTER_CANOPEN'].write(self.can_open, binary=True)
 
         def check_tel_state():
             slewing = '$eostele.AZSSTATE == Slewing  or  $eostele.ELSSTATE == Slewing'
@@ -784,7 +800,6 @@ class Observe(threading.Thread):
         # Actual Watching loop
         apflog("Beginning observing process....", echo=True)
         self.tel.dm_zero()
-        haveobserved = False
         failstart = 0
 
         while self.signal:
@@ -836,15 +851,17 @@ class Observe(threading.Thread):
                 (self.apf.sop.read().strip() == "Input"):
                 apflog("Entering target section", echo=True)
                 if self.fixed_list is None or not self.should_start_list():
-                    self.last_obs_success = self.check_obs_success()
-                    self.check_star(haveobserved)
+                    new_result = self.line_sent
+                    if new_result:
+                        self.last_obs_success = self.check_obs_success()
+                        self.line_sent = False
+                    self.check_star(new_result)
 
                     APFTask.set(self.task, suffix="MESSAGE", value="Calling get_target", wait=False)
                     apflog("Scriptobs phase is input ( dynamic scheduler ), calling get_target.")
                     get_target()
                     APFTask.waitfor(self.task, True, timeout=15)
 
-                    haveobserved = True
                 elif self.fixed_list is not None and self.should_start_list():
                     apflog("Observing a fixed list called %s" % (self.fixed_list), echo=True)
                     tot = read_starlist_file()
@@ -894,6 +911,7 @@ class Observe(threading.Thread):
 
                 self.exit_message = msg
                 self.stop()
+                continue
 
             # Open
             if self.tel.openOK and self.can_open and not self.do_not_open:
@@ -1000,7 +1018,10 @@ class Observe(threading.Thread):
                 rv = self.check_servos()
                 if rv is False:
                     closing(force=True)
-                    return False
+                    msg = "Servo failure detected, cannot continue"
+                    self.exit_message = msg
+                    self.stop()
+                    continue
 
             # If we are open and scriptobs isn't running, start it up
             if self.tel.is_ready_observing()[0] and not running \
@@ -1009,11 +1030,13 @@ class Observe(threading.Thread):
                                                 expression="$apftask.FOCUSINSTR_STATUS >= 3")
                 if not done_focusing:
                     apflog("Focusing in progress, waiting for it to finish", echo=True)
+                    self.tel.dm_reset()
                     continue
                 done_calibrating = APFTask.waitFor(self.task, True, timeout=60, \
                                                    expression="$apftask.CALIBRATE_STATUS >= 3")
                 if not done_calibrating:
                     apflog("Calibrating in progress, waiting for it to finish", echo=True)
+                    self.tel.dm_reset()
                     continue
 
                 APFTask.set(self.task, suffix="MESSAGE", value="Starting scriptobs", wait=False)
@@ -1025,7 +1048,10 @@ class Observe(threading.Thread):
                     if not result:
                         apflog("Error: cannot run enable instrument twice.", \
                                level='timed_alert', echo=True)
-                        return result
+                        closing(force=True)
+                        self.exit_message = "Cannot enable instrument twice"
+                        self.stop()
+                        continue
                 else:
                     apflog("Instrument OK", echo=True)
 
@@ -1039,6 +1065,8 @@ class Observe(threading.Thread):
                         ostr += "cannot start up telescope."
                         apflog(ostr, level='timed_alert', echo=True)
                         closing(force=True)
+                        continue
+
                 self.update_windshield()
                 start_scriptobs()
                 expr = "$apftask.SCRIPTOBS_STATUS == 'Running'"
@@ -1060,8 +1088,8 @@ class Observe(threading.Thread):
                 self.tel.dm_reset()
 
             if self.tel.is_open()[0] is False:
-                self.can_open = APFTask.get(self.task,
-                                            ["CANOPEN"])
+                if self.task == "master":
+                    self.can_open = ktl.read("apftask","MASTER_CANOPEN", binary=True)
 
             if not self.tel.is_open()[0] and not rising:
                 omsg = "Waiting for sunset"
