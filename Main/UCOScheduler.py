@@ -213,6 +213,12 @@ class UCOScheduler(object):
     when it failed and skips it on later calls, until
     zero_last_objs_attempted is called.
 
+    fail_backoff, max_backoff, max_failures - per-target cooldown after
+    failed observations, reported with record_result. After its nth failure
+    in a row a target is skipped for fail_backoff * 2**(n-1) seconds, capped
+    at max_backoff; after max_failures it is skipped until reset_failures is
+    called. A success clears the target's record.
+
     tot_temps - the most template observations get_next will return over
     the scheduler's lifetime; None means no limit.
 
@@ -223,7 +229,8 @@ class UCOScheduler(object):
     def __init__(self, targets, owner='public', outdir=None,
                  do_templates=False, do_too=False, start_time=None,
                  outfn='googledex.dat', toofn='too.dat', track_failures=False,
-                 tot_temps=None):
+                 tot_temps=None, fail_backoff=1800., max_backoff=4*3600.,
+                 max_failures=4):
         self.targets = targets
         self.owner = owner
         self.outdir = outdir or os.getcwd()
@@ -237,6 +244,11 @@ class UCOScheduler(object):
 
         # run-state, was a module global
         self.last_objs_attempted = []
+        # failed-observation cooldown: name -> (failures in a row, time of last failure)
+        self.failures = {}
+        self.fail_backoff = fail_backoff
+        self.max_backoff = max_backoff
+        self.max_failures = max_failures
         # templates returned so far, counted against tot_temps
         self.n_temps = 0
 
@@ -253,6 +265,51 @@ class UCOScheduler(object):
 
     def zero_last_objs_attempted(self):
         self.last_objs_attempted = []
+
+    def record_result(self, name, success, now=None):
+        '''
+        record_result(name, success, now=None)
+        Records the result of an observation of the target name.
+        A success clears its failure record; a failure starts or
+        lengthens its cooldown. now is a Unix time, default time.time().
+        '''
+        if name is None:
+            return
+        if success:
+            if name in self.failures:
+                apflog("record_result(): %s observed, clearing its failures" % (name), echo=True)
+            self.failures.pop(name, None)
+            return
+
+        if now is None:
+            now = time.time()
+        n_fail = self.failures.get(name, (0, 0))[0] + 1
+        self.failures[name] = (n_fail, now)
+        if n_fail >= self.max_failures:
+            log_str = "record_result(): %s failed %d times, " % (name, n_fail)
+            log_str += "skipping it for the rest of the night"
+        else:
+            log_str = "record_result(): %s failed %d time(s), " % (name, n_fail)
+            log_str += "skipping it for %.0f minutes" % (self._backoff(n_fail)/60.)
+        apflog(log_str, echo=True)
+
+    def _backoff(self, n_fail):
+        return min(self.fail_backoff * 2**(n_fail - 1), self.max_backoff)
+
+    def cooling_down(self, now):
+        '''
+        cooling_down(now)
+        Returns the names of targets still in their failure cooldown at
+        Unix time now.
+        '''
+        blocked = []
+        for name, (n_fail, last_fail) in self.failures.items():
+            if n_fail >= self.max_failures or now - last_fail < self._backoff(n_fail):
+                blocked.append(name)
+        return blocked
+
+    def reset_failures(self):
+        self.failures = {}
 
     def record_last_attempt(self):
         last_failure = last_attempted()
@@ -310,7 +367,7 @@ class UCOScheduler(object):
         totexptimes = Observability.tot_exp_times(star_table, targ_num)
 
         found = self._available(dt, seeing, slowdown, bstar, bstars, totexptimes,
-                                do_too, do_templates)
+                                do_too, do_templates, blocked=self.cooling_down(dt.timestamp()))
         if found is None:
             return None
         available, cur_elevations, scaled_elevations = found
@@ -395,9 +452,11 @@ class UCOScheduler(object):
         self.moon = ephem.Moon()
         self.moon.compute(self.apf_obs)
 
-    def _available(self, dt, seeing, slowdown, bstar, bstars, totexptimes, do_too, do_templates):
+    def _available(self, dt, seeing, slowdown, bstar, bstars, totexptimes, do_too, do_templates,
+                   blocked=None):
         '''
         Apply the visibility and condition cuts.
+        blocked - names of targets to skip, such as those in a failure cooldown.
         Returns (available, cur_elevations, scaled_elevations), or None
         if no target survives.
 
@@ -428,6 +487,10 @@ class UCOScheduler(object):
             for n in self.last_objs_attempted:
                 attempted = star_table['name'] == n
                 available = available & np.logical_not(attempted) # Available and not observed
+
+        if blocked:
+            apflog("get_next(): Skipping targets after failed observations %s" % (blocked), echo=True)
+            available = available & np.logical_not(np.isin(star_table['name'], blocked))
 
         if bstar:
             # We just need a B star

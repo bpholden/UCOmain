@@ -65,6 +65,9 @@ class Observe(threading.Thread):
         # True once a line has been sent to scriptobs and its result
         # has not yet been checked
         self.line_sent = False
+        # the scheduler target the sent line belongs to, None for a
+        # fixed starlist line; its result is reported to the scheduler
+        self.line_sent_target = None
 
         self.power_cycles = 0
         self.tot_power_cycles = 15
@@ -400,11 +403,16 @@ class Observe(threading.Thread):
             '''
 
             curstr = None
+            # pending_lines hold the rest of self.target's lines, or a fixed
+            # starlist moved in to run now, in which case self.target is None
+            self.line_sent_target = None
 
             if len(self.pending_lines) > 0:
                 apflog("get_target(): Going through remaining target queue.", echo=True)
                 curstr = self.pending_lines.pop()
                 apflog("get_target(): Popped %s from target queue." % (curstr), echo=True)
+                if self.target is not None:
+                    self.line_sent_target = self.target.name
                 return curstr
 
             if self.fixed_lines is not None:
@@ -536,6 +544,7 @@ class Observe(threading.Thread):
             APFTask.set(self.task, suffix="TEMPLATE_COND",
                         value=self.target.template_conditions_met, wait=False)
             self.pending_lines = list(self.target.scriptobs)
+            self.line_sent_target = self.target.name
             cur_line = self.pending_lines.pop()
             cur_line = cur_line.strip()
             out_line = "%s avgfwhm=%05.2f slowdown=%04.2f" % (cur_line, seeing, slowdown )
@@ -789,6 +798,8 @@ class Observe(threading.Thread):
             _, running = self.apf.find_robot()
             if running is False:
                 apflog("Starting an instance of scriptobs for observing.", echo=True)
+                # a line sent to an earlier instance has no result to check
+                self.line_sent = False
                 self.scriptobs = self.apf.start_robot()
                 # Don't let the watcher run over the robot starting up
                 APFTask.waitFor(self.task, True, timeout=10)
@@ -855,6 +866,8 @@ class Observe(threading.Thread):
                     if new_result:
                         self.last_obs_success = self.check_obs_success()
                         self.line_sent = False
+                        self.scheduler.record_result(self.line_sent_target,
+                                                     self.last_obs_success)
                     self.check_star(new_result)
 
                     APFTask.set(self.task, suffix="MESSAGE", value="Calling get_target", wait=False)
