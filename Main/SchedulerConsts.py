@@ -21,6 +21,9 @@ SUNEL_HOR = -3.2
 
 FOCUS_START = 1.75 # in hours
 
+# seconds to stay closed after closing for repeated failures to observe a star
+STAR_FAILURE_COOLOFF = 1800
+
 # A few constants to make accessing the star table more readable
 SEEING_TEMP = 15
 SLOWDOWN_MIN = 0.6
