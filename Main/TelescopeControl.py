@@ -73,6 +73,8 @@ class TelescopeControl:
 
         self.eostdio    = ktl.Service('eostdio')
         self.mcopen     = self.eostdio('MCOPEN')
+        self.mcshut     = self.eostdio('MCSHUT')
+        self.mcopencmd  = self.eostdio('MCOVOPEN')
 
         self.checkapf   = ktl.Service('checkapf')
         self.ok2open    = self.checkapf('OPEN_OK')
@@ -1359,6 +1361,28 @@ class TelescopeControl:
                 apflog(log_str,level='error',echo=True)
                 return
         return
+
+    def check_and_clear_mc(self):
+        """
+        check_and_clear_mc()
+        Checks that the mirror cover is open.
+        The mirror cover should be open.
+        It can also be either closed or 
+        not open (not open means also not closed.)
+        """
+        if self.mcshut.read(binary=True):
+            try:
+                self.mcopencmd.write(True)
+            except:
+                apflog("Error opening mirror cover.", level='error', echo=True)
+                return False
+        if self.mcopen.read(binary=False):
+            try:
+                self.mcopencmd.write(True)
+            except:
+                apflog("Error opening mirror cover.", level='error', echo=True)
+                return False
+        return True
 
 
     def evening_star(self):

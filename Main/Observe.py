@@ -496,6 +496,7 @@ class Observe(threading.Thread):
                     # the ADC not being ready often is reported as a warning
                     # until a slew is finished, so this will ignore that
                     self.tel.run_prepobs()
+                    self.tel.check_and_clear_mc()
             except ktl.TimeoutException:
                 apflog("get_target(): Timeout waiting for apfmon.READYSTA (apfmon7). ",
                         level='Alert', echo=True)
