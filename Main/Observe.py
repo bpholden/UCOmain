@@ -62,6 +62,9 @@ class Observe(threading.Thread):
         self.last_obs_success = True
         self.last_obs_finished = True
         self.star_failures = 0
+        # after closing for repeated star failures, do not reopen or
+        # schedule targets before this UNIX time
+        self.reopen_after = 0
         # True once a line has been sent to scriptobs and its result
         # has not yet been checked
         self.line_sent = False
@@ -233,7 +236,7 @@ class Observe(threading.Thread):
         self.scheduler.do_too = ktl.read('apftask', 'MASTER_OBSTOO', binary=True)
 
         if not new_result:
-            return
+            return True
 
         if self.last_obs_success:
             self.obs_B_star = False
@@ -244,12 +247,18 @@ class Observe(threading.Thread):
             self.star_failures = 0
         else:
             self.star_failures += 1
-            if self.star_failures%3 == 0:
+            if self.star_failures%5 == 0:
                 log_str = "%d failures of observing a star in a row " % (self.star_failures)
                 log_str += "- suggesting homing telescope or closing for the night"
                 apflog(log_str, echo=True, level='alert')
                 self.apf.kill_robot(now=True)
                 self.tel.close(force=True)
+                self.reopen_after = time.time() + SchedulerConsts.STAR_FAILURE_COOLOFF
+                apflog("Closed after %d failures, will not reopen before %s" %
+                       (self.star_failures, time.ctime(self.reopen_after)), echo=True)
+                return False
+        return True
+        
 
     def check_servos(self):
         """ Observe.check_servos()
@@ -823,6 +832,7 @@ class Observe(threading.Thread):
                 sunel_lim = SchedulerConsts.SUNEL_STARTLIM
 
             _, running = self.apf.find_robot()
+            cooling_off = time.time() < self.reopen_after
             cursunel = self.tel.sunel
             current_msg = APFTask.get("master", ["MESSAGE"])
             # Check and close for weather
@@ -858,7 +868,8 @@ class Observe(threading.Thread):
             self.check_starlist()
 
             # If scriptobs is running and waiting for input, give it a target
-            if running and (float(cursunel) < sunel_lim) and \
+            # (scriptobs may still look like it is running just after a cooling-off close)
+            if running and not cooling_off and (float(cursunel) < sunel_lim) and \
                 (self.apf.sop.read().strip() == "Input"):
                 apflog("Entering target section", echo=True)
                 if self.fixed_list is None or not self.should_start_list():
@@ -868,7 +879,8 @@ class Observe(threading.Thread):
                         self.line_sent = False
                         self.scheduler.record_result(self.line_sent_target,
                                                      self.last_obs_success)
-                    self.check_star(new_result)
+                    if self.check_star(new_result) is not True:
+                        continue
 
                     APFTask.set(self.task, suffix="MESSAGE", value="Calling get_target", wait=False)
                     apflog("Scriptobs phase is input ( dynamic scheduler ), calling get_target.")
@@ -927,7 +939,7 @@ class Observe(threading.Thread):
                 continue
 
             # Open
-            if self.tel.openOK and self.can_open and not self.do_not_open:
+            if self.tel.openOK and self.can_open and not self.do_not_open and not cooling_off:
                 if not self.tel.is_ready_observing()[0] and \
                     float(cursunel) < SchedulerConsts.SUNEL_HOR:
                     if float(cursunel) > sunel_lim and not rising:
@@ -1106,6 +1118,9 @@ class Observe(threading.Thread):
 
             if not self.tel.is_open()[0] and not rising:
                 omsg = "Waiting for sunset"
+                if cooling_off:
+                    omsg = "Closed after star failures, reopening after %s" % \
+                        (time.ctime(self.reopen_after))
                 if current_msg['MESSAGE'] != omsg:
                     APFTask.set(self.task, suffix="MESSAGE", value=omsg, wait=False)
                 APFTask.waitFor(self.task, True, timeout=5)
